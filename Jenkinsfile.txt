@@ -1,0 +1,101 @@
+pipeline {
+    agent any
+    
+    environment {
+        CONTAINER_ID = ''
+        IMAGE_NAME = 'sum-python-app'
+        DOCKERHUB_CREDENTIALS = credentials('dockerhub-credentials')
+        DOCKERHUB_REPO = 'Severin/sum-python-app'
+    }
+    
+    stages {
+        stage('Build') {
+            steps {
+                script {
+                    echo 'Construction de l\'image Docker...'
+                    bat "docker build -t ${IMAGE_NAME} ."
+                }
+            }
+        }
+        
+        stage('Run') {
+            steps {
+                script {
+                    echo 'Démarrage du conteneur Docker...'
+                    def output = bat(script: "docker run -d ${IMAGE_NAME}", returnStdout: true)
+                    def lines = output.split('\n')
+                    env.CONTAINER_ID = lines[-1].trim()
+                    echo "Container ID: ${env.CONTAINER_ID}"
+                }
+            }
+        }
+        
+        stage('Test') {
+            steps {
+                script {
+                    echo 'Exécution des tests...'
+                    def testLines = readFile('test_variables.txt').split('\n')
+                    
+                    for (line in testLines) {
+                        if (line.trim().isEmpty()) {
+                            continue
+                        }
+                        
+                        def vars = line.split(' ')
+                        def arg1 = vars[0]
+                        def arg2 = vars[1]
+                        def expectedSum = vars[2].toFloat()
+                        
+                        echo "Test: ${arg1} + ${arg2} = ${expectedSum}"
+                        
+                        def output = bat(script: "docker exec ${env.CONTAINER_ID} python /app/sum.py ${arg1} ${arg2}", returnStdout: true)
+                        def result = output.split('\n')[-1].trim().toFloat()
+                        
+                        if (result == expectedSum) {
+                            echo "✓ Test réussi: ${arg1} + ${arg2} = ${result} (attendu: ${expectedSum})"
+                        } else {
+                            error "✗ Test échoué: ${arg1} + ${arg2} = ${result} (attendu: ${expectedSum})"
+                        }
+                    }
+                }
+            }
+        }
+        
+        stage('Deploy') {
+            steps {
+                script {
+                    echo 'Déploiement vers DockerHub...'
+                    
+                    bat "docker login -u ${DOCKERHUB_CREDENTIALS_USR} -p ${DOCKERHUB_CREDENTIALS_PSW}"
+                    
+                    bat "docker tag ${IMAGE_NAME} ${DOCKERHUB_REPO}:latest"
+                    bat "docker tag ${IMAGE_NAME} ${DOCKERHUB_REPO}:${BUILD_NUMBER}"
+                    
+                    bat "docker push ${DOCKERHUB_REPO}:latest"
+                    bat "docker push ${DOCKERHUB_REPO}:${BUILD_NUMBER}"
+                    
+                    echo "Image déployée avec succès sur DockerHub: ${DOCKERHUB_REPO}"
+                }
+            }
+        }
+    }
+    
+    post {
+        always {
+            script {
+                if (env.CONTAINER_ID != null && env.CONTAINER_ID != '') {
+                    echo 'Nettoyage du conteneur...'
+                    bat "docker stop ${env.CONTAINER_ID}"
+                    bat "docker rm ${env.CONTAINER_ID}"
+                    echo 'Conteneur supprimé avec succès'
+                }
+            }
+        }
+        success {
+            echo 'Pipeline exécuté avec succès !'
+        }
+        failure {
+            echo 'Le pipeline a échoué.'
+        }
+    }
+}
